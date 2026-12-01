@@ -12,7 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <style>
     /* Copyright (c) 2026 Elliot Pope. All rights reserved. */
-    @page { size: auto; margin: 10mm; }
+    @page { size: A4 portrait; margin: 10mm; }
 
     body {
       font-family: Arial, Helvetica, sans-serif;
@@ -84,6 +84,17 @@
     #modalBox p { font-size: 14px; line-height: 1.5; }
     #modalBox button { margin: 6px; padding: 10px 22px; border: none; border-radius: 6px; font-size: 14px; cursor: pointer; }
     #modalConfirm { background: #2e7d32; color: white; }
+    #staffOverlay {
+      display: none; position: fixed; top:0; left:0; right:0; bottom:0;
+      background: rgba(0,0,0,0.5); align-items: center; justify-content: center; z-index: 999;
+    }
+    #staffBox { background: white; border-radius: 10px; padding: 28px 32px; max-width: 440px; text-align: center; }
+    #staffBox h2 { margin-top: 0; font-size: 18px; color: #2e7d32; }
+    #staffBox p { font-size: 14px; line-height: 1.5; }
+    #staffBox button { margin: 6px; padding: 10px 22px; border: none; border-radius: 6px; font-size: 14px; cursor: pointer; }
+    #staffYes { background: #2e7d32; color: white; }
+    #staffNo, #staffBack { background: #eee; color: #333; }
+    .staff-note { font-size: 12px; color: #555; margin: 0 0 8px 0; }
     #modalCancel { background: #eee; color: #333; }
 
     /* ---------- Selection screen ---------- */
@@ -163,7 +174,7 @@
       font-size: 13px; line-height: 1.4;
     }
     .summary-fill {
-      width: 190mm; height: 268mm; box-sizing: border-box;
+      width: 190mm; height: 264mm; box-sizing: border-box; overflow: hidden;
       display: flex; flex-direction: column;
     }
     .summary-fill .print-footer { flex: none; margin-top: 6px; }
@@ -335,6 +346,19 @@
     </div>
   </header>
 
+  <div id="staffOverlay">
+    <div id="staffBox">
+      <h2 id="staffTitle">Add staff meals?</h2>
+      <p id="staffText">Do you want to attach the staff meal report (event time: Morning)? Staff will appear in the list as an extra class called Staff. When it is ticked, staff meals are included in the totals.</p>
+      <div>
+        <button id="staffYes">Yes, attach staff report</button>
+        <button id="staffNo">No, continue without</button>
+      </div>
+      <div><button id="staffBack">Back</button></div>
+    </div>
+  </div>
+  <input type="file" id="staffFileInput" accept=".csv,.xlsx,.xls" style="display:none">
+
   <div id="toolBooking">
 
   <div id="uploadScreen">
@@ -342,7 +366,7 @@
       <h1>Booking List Converter</h1>
       <div id="dropzone">
         <div class="big">Attach meal report here</div>
-        <div class="small">Click to browse, or drag a CSV file in</div>
+        <div class="small">Click to browse, or drag a CSV file in. If you have the staff report too, attach it first or after, in either order.</div>
       </div>
       <input type="file" id="fileInput" accept=".csv,.xlsx,.xls">
       <div id="status"></div>
@@ -355,6 +379,7 @@
           <li>Set <b>Show reg. group</b> to <b>Yes</b></li>
           <li>Export to CSV and attach it above</li>
         </ol>
+        <p style="margin:10px 0 0 0"><b>Optional staff meals:</b> run the same report again with <b>Choose event time</b> set to <b>Morning</b> instead of Lunch time, export it to CSV, and attach it when the tool asks about staff meals (initial numbers only).</p>
       </details>
     </div>
   </div>
@@ -419,9 +444,9 @@
         <h1>Weekly Meal Reconciliation</h1>
         <div id="weeklyDropzone">
           <div class="big">Attach weekly meal numbers report here</div>
-          <div class="small">Click to browse, or drag a CSV file in</div>
+          <div class="small">Click to browse, or drag the pupil and staff CSV files in together or one at a time, in either order.</div>
         </div>
-        <input type="file" id="weeklyFileInput" accept=".csv">
+        <input type="file" id="weeklyFileInput" accept=".csv" multiple>
         <div id="weeklyStatus"></div>
 
         <details class="guide">
@@ -433,6 +458,7 @@
             <li>Set <b>Show Infant</b> to <b>True</b> and <b>Show Junior</b> to <b>True</b></li>
             <li>Export to CSV and attach it above</li>
           </ol>
+          <p style="margin:10px 0 0 0"><b>Optional staff report:</b> run Report 14 again for staff meals and export it to CSV too. The tool works out which file is which, and uses the staff file for the Adult Meals column.</p>
         </details>
       </div>
     </div>
@@ -605,8 +631,39 @@
       return { pupils, byClass, classNames, mealNames };
     }
 
+    // A staff report has only staff rows (reg. group "Staff"); a pupil report never does.
+    function isStaffReport(parsed) {
+      return parsed.pupils.length > 0 && parsed.pupils.every(p => /^staff$/i.test(String(p.className).trim()));
+    }
+    function makeStaff(parsed, fileName) {
+      return { pupils: parsed.pupils.map(p => Object.assign({}, p, { className: 'Staff' })),
+               mealNames: parsed.mealNames, fileLabel: fileName };
+    }
+    // Adds the staff report to the loaded data as one more "class" called Staff.
+    function attachStaff(data, staff) {
+      data.staff = staff;
+      data.staffAsked = true;
+      data.pupils = data.pupils.concat(staff.pupils);
+      data.byClass['Staff'] = staff.pupils.slice().sort((a, b) => a.name.localeCompare(b.name));
+      data.classNames = data.classNames.filter(c => c !== 'Staff').concat('Staff');
+      staff.mealNames.forEach((m, i) => {
+        if (data.mealNames.indexOf(m) === -1) {
+          data.mealNames.push(m);
+          data.mealColorMap[m] = MEAL_PALETTE[(data.mealNames.length - 1) % MEAL_PALETTE.length];
+        }
+      });
+    }
+    let pendingStaff = null;   // staff report uploaded before the pupil report
+
     function processReport(arrayBuffer, filename) {
       const parsed = parseCsvData(arrayBuffer);
+
+      if (isStaffReport(parsed)) {
+        pendingStaff = makeStaff(parsed, filename);
+        fileInput.value = '';
+        setStatus('Staff report added (' + parsed.pupils.length + ' staff). Now attach the pupil booking report.', 'working');
+        return;
+      }
 
       const mealColorMap = {};
       parsed.mealNames.forEach((m, i) => { mealColorMap[m] = MEAL_PALETTE[i % MEAL_PALETTE.length]; });
@@ -615,8 +672,19 @@
       const fileDate = extractDateFromFilename(filename);
       const dateLabel = fileDate ? formatDate(fileDate.dateObj) : 'date unknown';
 
-      currentData = Object.assign({}, parsed, { mealColorMap, dateLabel, comparison: null });
-      showSelectScreen(currentData);
+      currentData = Object.assign({}, parsed, { mealColorMap, dateLabel, comparison: null, staff: null, staffAsked: false, fileDateObj: fileDate ? fileDate.dateObj : null });
+      if (pendingStaff) {
+        const sd = extractDateFromFilename(pendingStaff.fileLabel);
+        if (sd && fileDate && sd.dateObj.getTime() !== fileDate.dateObj.getTime() &&
+            !confirm('The staff report is dated ' + formatDate(sd.dateObj) + ' but the booking report is dated ' +
+              formatDate(fileDate.dateObj) + '. Use this staff report anyway?')) {
+          pendingStaff = null; fileInput.value = ''; setStatus('Staff report removed. Attach the pupil report again.', 'working'); return;
+        }
+        attachStaff(currentData, pendingStaff); pendingStaff = null;
+        showSelectScreen(currentData);
+      } else {
+        askForStaffReport(currentData, () => showSelectScreen(currentData));
+      }
     }
 
     // Works out which year group a pupil is in from their reg. group, for example
@@ -629,6 +697,7 @@
     ];
     function yearKeyOf(regGroup) {
       const t = String(regGroup || '').trim();
+      if (/^staff$/i.test(t)) return 'Staff';
       if (/^(reception|rec)\b\s*[\/&,+-]/i.test(t)) return 'Other';
       if (/^(year|yr|y)\s*\d{1,2}\s*[\/&,+-]/i.test(t)) return 'Other';
       if (/^(reception|rec)\b/i.test(t)) return 'R';
@@ -647,6 +716,7 @@
         if (k === 'Other') otherGroups[p.className] = (otherGroups[p.className] || 0) + 1;
       });
       const cols = YEAR_COLS.filter(c => colTotals[c.key]);
+      if (colTotals.Staff) cols.push({ key: 'Staff', label: 'Staff' });
       if (colTotals.Other) cols.push({ key: 'Other', label: 'Other' });
       const otherList = Object.keys(otherGroups).sort().map(n => ({ name: n, n: otherGroups[n] }));
       return { cols: cols, counts: counts, colTotals: colTotals, otherList: otherList };
@@ -672,7 +742,7 @@
         row.className = 'select-row';
         row.innerHTML =
           '<span class="dot" style="background:' + color + '"></span>' +
-          '<label for="chk_' + i + '">' + escapeHtml(cls) + ' (' + count + ' pupils)</label>' +
+          '<label for="chk_' + i + '">' + escapeHtml(cls) + ' (' + count + (cls === 'Staff' ? ' staff' : ' pupils') + ')</label>' +
           '<input type="checkbox" id="chk_' + i + '" data-class="' + i + '" checked>';
         list.appendChild(row);
       });
@@ -729,6 +799,7 @@
 
     function resetApp() {
       currentData = null;
+      pendingStaff = null;
       fileInput.value = '';
       document.getElementById('output').innerHTML = '';
       document.getElementById('output').style.display = 'none';
@@ -737,6 +808,47 @@
       document.getElementById('uploadScreen').style.display = 'flex';
       setStatus('');
       document.title = 'Booking List Converter';
+    }
+
+    // Asks whether to attach the staff meal report (initial run only, i.e. no compare file).
+    const STAFF_ASK_TEXT = 'Do you want to attach the staff meal report (event time: Morning)? Staff will appear in the list as an extra class called Staff. When it is ticked, staff meals are included in the totals.';
+    function askForStaffReport(data, proceed) {
+      const overlay = document.getElementById('staffOverlay');
+      const input = document.getElementById('staffFileInput');
+      document.getElementById('staffTitle').textContent = 'Add staff meals?';
+      document.getElementById('staffText').textContent = STAFF_ASK_TEXT;
+      const close = () => { overlay.style.display = 'none'; };
+      overlay.style.display = 'flex';
+      document.getElementById('staffNo').onclick = () => { close(); data.staffAsked = true; proceed(); };
+      document.getElementById('staffBack').onclick = () => { close(); resetApp(); };
+      document.getElementById('staffYes').onclick = () => {
+        close();
+        input.value = '';
+        input.onchange = () => {
+          const file = input.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = e => {
+            try {
+              const parsed = parseCsvData(e.target.result);
+              if (!isStaffReport(parsed)) throw new Error('that does not look like a staff report (it should list staff only).');
+              const staffDate = extractDateFromFilename(file.name);
+              const mainDate = data.fileDateObj;
+              if (staffDate && mainDate && staffDate.dateObj.getTime() !== mainDate.getTime()) {
+                if (!confirm('The staff report is dated ' + formatDate(staffDate.dateObj) + ' but the booking report is dated ' +
+                  formatDate(mainDate) + '. Use this staff report anyway?')) return;
+              }
+              attachStaff(data, makeStaff(parsed, file.name));
+              proceed();
+            } catch (err) {
+              alert('Could not use that staff report: ' + err.message);
+            }
+          };
+          reader.onerror = () => alert('Could not read the staff report file.');
+          reader.readAsArrayBuffer(file);
+        };
+        input.click();
+      };
     }
 
     function printSelected(data) {
@@ -868,7 +980,9 @@
         const summary = document.createElement('div');
         summary.id = 'summarySection';
         const basisPupils = relevantPupils.length ? relevantPupils : pupils;
+        const staffPupils = basisPupils.filter(p => p.className === 'Staff');
         const grandTotals = countMeals(basisPupils, mealNames);
+        const pupilOnlyTotals = countMeals(basisPupils.filter(p => p.className !== 'Staff'), mealNames);
         const yearData = countMealsByYear(basisPupils);
 
         let changeMap = null, compareNoteHtml = '';
@@ -876,10 +990,11 @@
           const earlierTotals = countMeals(data.comparison.pupils, data.comparison.mealNames);
           const allMealNames = new Set([...mealNames, ...data.comparison.mealNames]);
           changeMap = {};
-          allMealNames.forEach(m => { changeMap[m] = (grandTotals[m] || 0) - (earlierTotals[m] || 0); });
+          allMealNames.forEach(m => { changeMap[m] = (pupilOnlyTotals[m] || 0) - (earlierTotals[m] || 0); });
           const netChange = Object.values(changeMap).reduce((a,b) => a + b, 0);
           compareNoteHtml = '<div class="compare-note">Compared with earlier report (' +
-            escapeHtml(data.comparison.fileLabel) + '): net change ' + formatDelta(netChange) + ' meals</div>';
+            escapeHtml(data.comparison.fileLabel) + '): net change ' + formatDelta(netChange) + ' meals' +
+            (staffPupils.length ? ' (pupils only, staff not included in Change)' : '') + '</div>';
         } else {
           compareNoteHtml = '<div class="initial-note"><b>Initial numbers before amendments.</b> ' +
             'Pupils who have called in sick etc. have not been taken off these figures.</div>';
@@ -908,7 +1023,8 @@
 
         summary.innerHTML =
           '<div class="report-title">Meal Report: ' + escapeHtml(dateLabel) + '</div>' +
-          '<div class="report-sub">' + basisPupils.length + ' pupils selected for this print</div>' +
+          '<div class="report-sub">' + (basisPupils.length - staffPupils.length) + ' pupils selected for this print' +
+            (staffPupils.length ? ', plus ' + staffPupils.length + ' staff' : '') + '</div>' +
           '<div class="section-heading">Totals for kitchen prep</div>' +
           compareNoteHtml +
           totalsTable(grandTotals, mealColorMap, changeMap, yearData) +
@@ -947,7 +1063,7 @@
 
           if (isFirst) {
             html += '<div class="class-title" style="border-left-color:' + color + '; color:' + color + '">' +
-              escapeHtml(cls) + ' (' + classPupils.length + ' pupils)' +
+              escapeHtml(cls) + ' (' + classPupils.length + (cls === 'Staff' ? ' staff' : ' pupils') + ')' +
               (chunks.length > 1 ? ' (sheet 1 of ' + chunks.length + ')' : '') + '</div>';
           } else {
             html += '<div class="class-continued" style="color:' + color + '">' + escapeHtml(cls) +
@@ -1126,7 +1242,7 @@
       return n;
     }
 
-    function buildWeeklyModel(rows) {
+    function buildWeeklyModel(rows, staffRows) {
       const sections = parseWeeklySections(rows);
       const fsm = sections.find(s => s.title === 'FSM');
       const uifsm = sections.find(s => s.title === 'UIFSM');
@@ -1148,6 +1264,26 @@
         .map(h => summary.headers.indexOf(h)).filter(i => i !== -1);
       const adultOf = r => adultIdx.reduce((t, i) => t + wkNum(r[i]), 0);
 
+      // Optional separate staff report: its Staff + Visitors + Others figures replace the
+      // adult meals taken from the pupil report.
+      let staffAdult = null;
+      if (staffRows) {
+        const ss = parseWeeklySections(staffRows).find(x => x.headers.indexOf('Staff') !== -1 &&
+                                                            x.headers.indexOf('Total pupil meals') !== -1);
+        if (!ss) throw new Error('The staff file does not look like the Weekly meal numbers report (Report 14).');
+        const sIdx = ['Staff', 'Visitors', 'Others'].map(h => ss.headers.indexOf(h)).filter(i => i !== -1);
+        staffAdult = {};   // keyed by weekday number (1 = Monday ... 5 = Friday)
+        ss.rows.forEach(r => {
+          const d = parseReportDate(r[0]);
+          if (!d || d.getDay() < 1 || d.getDay() > 5) return;
+          if (staffAdult[d.getDay()]) {
+            throw new Error('The staff report covers more than one week. Run it for a single week, ' +
+                            'Monday to Friday, and try again.');
+          }
+          staffAdult[d.getDay()] = { date: d, adult: sIdx.reduce((t, i) => t + wkNum(r[i]), 0) };
+        });
+      }
+
       const dated = fsm.rows
         .map(r => ({ row: r, date: parseReportDate(r[0]) }))
         .filter(x => x.date);
@@ -1162,7 +1298,12 @@
           throw new Error('This report covers more than one week. Run it for a single week, ' +
                           'Monday to Friday, and try again.');
         }
+        const staffDay = staffAdult ? staffAdult[def.wd] : null;
         if (!matches.length) {
+          if (staffDay) {
+            // Only the staff report has this day: no pupil meals, just the adult meals.
+            return { label: def.label, present: true, cells: new Array(cellCount).fill(0), daily: 0, adult: staffDay.adult };
+          }
           warnings.push('There is no ' + def.name + ' in this report, so that row is left blank.');
           return { label: def.label, present: false, cells: new Array(cellCount).fill(0), daily: 0, adult: 0 };
         }
@@ -1179,7 +1320,14 @@
           cells.push(wkNum(uifsmRow[uifsmCols[i]]));
         });
         const daily = wkNum(sumRow[totalIdx]);
-        const adult = adultOf(sumRow);
+        let adult = adultOf(sumRow);
+        if (staffDay) {
+          adult = staffDay.adult;
+          if (staffDay.date.getTime() !== matches[0].date.getTime()) {
+            warnings.push('The ' + def.name + ' dates in the pupil and staff reports are different. Check both ' +
+                          'reports are for the same week.');
+          }
+        }
         const shown = cells.reduce((a, b) => a + b, 0);
         if (shown !== daily) {
           warnings.push(def.name + ': the year group columns add up to ' + shown +
@@ -1207,7 +1355,11 @@
         adult: days.reduce((t, d) => t + d.adult, 0)
       };
 
-      const allDates = dated.map(x => x.date).sort((a, b) => a - b);
+      const staffDates = staffAdult ? Object.keys(staffAdult).map(k => staffAdult[k].date) : [];
+      const allDates = dated.map(x => x.date).concat(staffDates).sort((a, b) => a - b);
+      if (staffDates.length && (allDates[allDates.length - 1] - allDates[0]) > 6 * 86400000) {
+        warnings.push('The pupil and staff reports are more than a week apart. Check both are for the same week.');
+      }
       return { days: days, subtotal: subtotal, warnings: warnings,
                from: allDates[0], to: allDates[allDates.length - 1] };
     }
@@ -1270,33 +1422,150 @@
     wkDropzone.addEventListener('drop', e => {
       e.preventDefault();
       wkDropzone.classList.remove('dragover');
-      if (e.dataTransfer.files.length) handleWeeklyFile(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files.length) handleWeeklyFiles(e.dataTransfer.files);
     });
     wkFileInput.addEventListener('change', () => {
-      if (wkFileInput.files.length) handleWeeklyFile(wkFileInput.files[0]);
+      if (wkFileInput.files.length) handleWeeklyFiles(wkFileInput.files);
     });
 
-    function handleWeeklyFile(file) {
-      setWkStatus('Reading file\u2026', 'working');
-      const reader = new FileReader();
-      reader.onload = e => {
-        try {
-          wkModel = buildWeeklyModel(parseCsvText(String(e.target.result)));
-          showWeeklyResult(wkModel);
-          setWkStatus('');
-        } catch (err) {
-          wkModel = null;
-          setWkStatus('Error: ' + err.message, 'error');
+    // Quick look at a Report 14 file: pupil meal total, adult (staff etc.) total, and
+    // whether it has the year group sections. Used to tell the pupil file from the staff file.
+    function wkQuickInfo(rows) {
+      const sections = parseWeeklySections(rows);
+      const summary = sections.find(x => x.headers.indexOf('Staff') !== -1 && x.headers.indexOf('Total pupil meals') !== -1);
+      if (!summary) {
+        throw new Error('This does not look like the Weekly meal numbers report (Report 14). ' +
+                        'Check you exported the right report from ParentPay.');
+      }
+      const ti = summary.headers.indexOf('Total pupil meals');
+      const ai = ['Staff', 'Visitors', 'Others'].map(h => summary.headers.indexOf(h)).filter(i => i !== -1);
+      let pupil = 0, adult = 0;
+      summary.rows.forEach(r => {
+        if (!parseReportDate(r[0])) return;
+        pupil += wkNum(r[ti]);
+        adult += ai.reduce((t, i) => t + wkNum(r[i]), 0);
+      });
+      const fsm = sections.find(x => x.title === 'FSM');
+      const hasYears = !!(fsm && fsm.headers.indexOf('R') !== -1);
+      return { pupil: pupil, adult: adult, hasYears: hasYears };
+    }
+
+    let wkHeld = null;   // a file waiting for its partner
+
+    function wkReadFile(f) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = e => {
+          try {
+            const rows = parseCsvText(String(e.target.result));
+            resolve({ name: f.name, rows: rows, info: wkQuickInfo(rows) });
+          } catch (err) { reject(err); }
+        };
+        r.onerror = () => reject(new Error('Could not read the file.'));
+        r.readAsText(f);
+      });
+    }
+
+    // Works out which of two Report 14 files is the pupil report and which is the staff
+    // report: the one with more pupil meals is the pupil report. If that is a tie, the one
+    // with more staff/visitor/other meals is the staff report. If still a tie, the first
+    // file given is treated as the pupil report.
+    function wkClassify(a, b) {
+      let pupil = a, staff = b;
+      if (b.info.pupil > a.info.pupil) { pupil = b; staff = a; }
+      else if (b.info.pupil === a.info.pupil && a.info.adult > b.info.adult) { pupil = b; staff = a; }
+      return { pupil: pupil, staff: staff };
+    }
+
+    function wkFinish(items) {
+      wkHeld = null;
+      try {
+        let pupil = items[0], staff = null;
+        if (items.length === 2) { const c = wkClassify(items[0], items[1]); pupil = c.pupil; staff = c.staff; }
+        if (!pupil.info.hasYears) {
+          throw new Error('The pupil report is missing its year group columns. In ParentPay set both Show Infant and ' +
+                          'Show Junior to True, then export the report again.');
         }
-        wkFileInput.value = '';
+        wkModel = buildWeeklyModel(pupil.rows, staff ? staff.rows : null);
+        wkModel.pupilFile = pupil.name;
+        wkModel.staffFile = staff ? staff.name : '';
+        showWeeklyResult(wkModel);
+        setWkStatus('');
+      } catch (err) {
+        wkModel = null;
+        setWkStatus('Error: ' + err.message, 'error');
+      }
+    }
+
+    // A staff report has no pupil meals but has staff, visitor or other meals. A pupil
+    // report has pupil meals. A file with neither is treated as the pupil report.
+    function wkKind(info) {
+      return info.pupil > 0 ? 'pupil' : (info.adult > 0 ? 'staff' : 'unknown');
+    }
+
+    function wkHandleItems(items) {
+      if (items.length > 2) throw new Error('Please attach just two files: the pupil report and the staff report.');
+      if (items.length === 2) {
+        const k = items.map(it => wkKind(it.info));
+        if (k[0] === 'pupil' && k[1] === 'pupil') {
+          wkHeld = null;
+          throw new Error('Both files contain pupil meals. Attach one pupil report and one staff report.');
+        }
+        if (k[0] === 'staff' && k[1] === 'staff') {
+          wkHeld = items[0];
+          throw new Error('Both files look like staff reports. The pupil report is required: please attach it.');
+        }
+        wkFinish(items);
+        return;
+      }
+      wkHeld = items[0];
+      if (wkKind(wkHeld.info) === 'staff') {
+        setWkStatus('That looks like the staff report. Have you forgotten the pupil report? ' +
+                    'Attach it to continue (the pupil report is required).', 'error');
+        return;
+      }
+      setWkStatus('');
+      wkPromptStaff();
+    }
+
+    // Pupil report is in; ask whether there is a staff report to go with it.
+    function wkPromptStaff() {
+      const overlay = document.getElementById('staffOverlay');
+      const input = document.getElementById('staffFileInput');
+      document.getElementById('staffTitle').textContent = 'Add staff meals?';
+      document.getElementById('staffText').textContent =
+        'Pupil report added. Do you also want to attach the staff report? Its Staff, Visitors and Others figures will fill the Adult Meals column.';
+      const close = () => { overlay.style.display = 'none'; };
+      overlay.style.display = 'flex';
+      document.getElementById('staffNo').onclick = () => { close(); wkFinish([wkHeld]); };
+      document.getElementById('staffBack').onclick = () => { close(); resetWeekly(); };
+      document.getElementById('staffYes').onclick = () => {
+        close();
+        input.value = '';
+        input.onchange = () => {
+          if (input.files[0]) handleWeeklyFiles(input.files);
+        };
+        input.click();
       };
-      reader.onerror = () => setWkStatus('Could not read the file.', 'error');
-      reader.readAsText(file);
+    }
+
+    function handleWeeklyFiles(fileList) {
+      const files = Array.from(fileList);
+      if (!files.length) return;
+      setWkStatus('Reading file\u2026', 'working');
+      Promise.all(files.map(wkReadFile)).then(items => {
+        if (wkHeld) items.unshift(wkHeld);
+        wkHandleItems(items);
+      }).catch(err => {
+        wkModel = null;
+        setWkStatus('Error: ' + err.message, 'error');
+      }).then(() => { wkFileInput.value = ''; });
     }
 
     function showWeeklyResult(model) {
       document.getElementById('wkRange').textContent =
-        'Report covers ' + formatDate(model.from) + ' to ' + formatDate(model.to);
+        'Report covers ' + formatDate(model.from) + ' to ' + formatDate(model.to) +
+        (model.staffFile ? '. Pupil meals from ' + model.pupilFile + ', adult meals from ' + model.staffFile + '.' : '.');
       const box = document.getElementById('wkWarnings');
       if (model.warnings.length) {
         box.innerHTML = '<b>Please check:</b><ul>' +
@@ -1315,6 +1584,7 @@
 
     function resetWeekly() {
       wkModel = null;
+      wkHeld = null;
       wkFileInput.value = '';
       setWkStatus('');
       document.getElementById('wkTableWrap').innerHTML = '';
